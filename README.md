@@ -22,6 +22,14 @@ In a new project, copy `templates/AGENTS.md`. Do not add a `CLAUDE.md` unless yo
 
 Claude Code: `/name`. Codex: `$name`. Antigravity also hides these from the model; how to start one there is not yet confirmed.
 
+## Protect a repository
+
+```powershell
+powershell -ExecutionPolicy Bypass -File D:\harness\scripts\protect.ps1 -Repo . -Checks check
+```
+
+This adds git hooks (secret scan with `gitleaks`, no direct push to `main`) and GitHub branch rules. The hooks stop accidents. An agent can skip them, and your `gh` login can change the branch rules.
+
 ## Maintain
 
 | Command | Purpose |

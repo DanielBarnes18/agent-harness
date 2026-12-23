@@ -1,4 +1,5 @@
 """Check the harness. Exit code 1 on any problem."""
+
 import pathlib
 import re
 import sys
@@ -15,7 +16,7 @@ def main() -> int:
     auto_chars = auto = user = 0
     for folder in sorted((ROOT / "skills").iterdir()):
         text = (folder / "SKILL.md").read_text(encoding="utf-8")
-        match = re.match(r"---\n(.*?)\n---\n(.*)", text.replace("\r", ""), re.S)
+        match = re.match(r"---\n(.*?)\n---\n(.*)", text.replace("\r", ""), re.DOTALL)
         if not match:
             errors.append(f"{folder.name}: no frontmatter")
             continue

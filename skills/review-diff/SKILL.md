@@ -15,7 +15,7 @@ Run each pass in a fresh subagent when the host has subagents, so one does not b
 
 1. **Correctness.** Inputs, states and orderings that give a wrong result. Errors that are swallowed or hidden.
 2. **Spec.** Against the issue or spec: missing behaviour, behaviour nobody asked for, and wrong behaviour.
-3. **Standards.** Against the repo's documented rules. Then: unclear names, duplication, needless layers, speculative options, comments that restate code. Skip what tooling already enforces.
+3. **Standards.** Against the repo's documented rules. Then: unclear names, duplication, needless layers, speculative options. Comments that are not an external constraint, public API documentation or a licence. Type or lint errors that are silenced (`@ts-ignore`, `noqa`, `eslint-disable`) and not fixed. Skip what tooling already enforces.
 4. **Blast radius.** What can break outside the diff: callers, data shapes, config, migrations, queries, events. A search for callers is not enough.
 
 For Django model or migration changes, also use `django-migrations`. For UI changes, also check the `design` skill.
