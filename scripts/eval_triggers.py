@@ -1,7 +1,8 @@
 """Check that Claude picks the right skill for each prompt. Uses model quota.
 
-    python scripts/eval_triggers.py [--model NAME] [--only SKILL]
+python scripts/eval_triggers.py [--model NAME] [--only SKILL]
 """
+
 import argparse
 import json
 import pathlib
@@ -14,12 +15,30 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
 def first_skill(prompt: str, model: str | None, cwd: str) -> str | None:
-    command = [shutil.which("claude"), "-p", prompt, "--output-format", "stream-json", "--verbose",
-               "--no-session-persistence"]
+    claude = shutil.which("claude")
+    if not claude:
+        sys.exit("claude is not on PATH")
+    command = [
+        claude,
+        "-p",
+        prompt,
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+    ]
     if model:
         command += ["--model", model]
-    process = subprocess.Popen(command, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                               stdin=subprocess.DEVNULL, text=True, encoding="utf-8")
+    process = subprocess.Popen(
+        command,
+        cwd=cwd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+    )
+    assert process.stdout  # stdout=PIPE
     calls = 0
     try:
         for line in process.stdout:

@@ -1,4 +1,5 @@
 """Count skill use in Claude Code and Codex session logs. Antigravity is not counted."""
+
 import collections
 import pathlib
 import re

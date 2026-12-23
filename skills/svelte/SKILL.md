@@ -22,7 +22,7 @@ npx -y @sveltejs/mcp svelte-autofixer 'src/routes/+page.svelte'
 
 In PowerShell, keep the single quotes so `$state` is not expanded.
 
-Then run the project's own check (`svelte-check`), lint and tests.
+Then run `svelte-check`, ESLint, Prettier and the tests. `oxlint` checks only the `<script>` block of a `.svelte` file, so keep ESLint for these files.
 
 ## Habits
 

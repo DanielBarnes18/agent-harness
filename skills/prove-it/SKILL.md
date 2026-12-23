@@ -8,7 +8,15 @@ description: Prove a change works on the real artifact before you report it done
 1. Name the claim in the words you will report.
 2. Run the real thing: the feature, the endpoint, the command, the query. A passing build, a mock or your own summary is not proof.
 3. Capture evidence: output, response body, row values, or screenshots.
-4. For UI work, show screenshots of the start, the key moment and the result. Look at each image before you send it.
+4. For UI work, take screenshots with headless Playwright, not the user's shared browser. Look at each image before you send it.
+
+   | Change | Screenshots |
+   |---|---|
+   | Not visible | None |
+   | Small visible change | One "after" |
+   | Layout change or redesign | Before and after, at phone and desktop widths |
+
+   If the app cannot run, say so.
 5. If a check fails, question the way you observed before you question the system.
 
 If you will need the same check again, save it as a script. If a project has no scripted way to drive the app, propose a project skill that launches it, drives it and captures evidence.
