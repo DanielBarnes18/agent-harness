@@ -1,0 +1,152 @@
+[
+  {
+    "skill": "tdd",
+    "prompt": "Using test-driven development, add a function that applies a 10% discount to orders over 100.",
+    "fire": true
+  },
+  {
+    "skill": "tdd",
+    "prompt": "Rename this variable to something clearer.",
+    "fire": false
+  },
+  {
+    "skill": "debugging",
+    "prompt": "A test passes alone but fails one run in five in the full suite, with 'duplicate key value violates unique constraint'. Find out why. How do we approach this?",
+    "fire": true
+  },
+  {
+    "skill": "debugging",
+    "prompt": "Add a docstring to this function.",
+    "fire": false
+  },
+  {
+    "skill": "review-diff",
+    "prompt": "Review this diff before I merge it:\n-    if user.is_admin:\n+    if user.is_admin or request.GET.get('debug'):\n         return all_orders()",
+    "fire": true
+  },
+  {
+    "skill": "review-diff",
+    "prompt": "What does HTTP 409 mean?",
+    "fire": false
+  },
+  {
+    "skill": "codebase-design",
+    "prompt": "Design the public interface for a billing module that charges, refunds and lists invoices.",
+    "fire": true
+  },
+  {
+    "skill": "codebase-design",
+    "prompt": "Fix the typo in the README.",
+    "fire": false
+  },
+  {
+    "skill": "prove-it",
+    "prompt": "You changed the login endpoint and the build passes. Confirm that it really works before we call it done.",
+    "fire": true
+  },
+  {
+    "skill": "prove-it",
+    "prompt": "What time zone does UTC use?",
+    "fire": false
+  },
+  {
+    "skill": "research",
+    "prompt": "What changed about background tasks in Django 6? Check the primary sources, do not answer from memory.",
+    "fire": true
+  },
+  {
+    "skill": "research",
+    "prompt": "Sort this list alphabetically.",
+    "fire": false
+  },
+  {
+    "skill": "measure-performance",
+    "prompt": "I rewrote our JSON serializer and believe it is faster. How do we show that it really is?",
+    "fire": true
+  },
+  {
+    "skill": "measure-performance",
+    "prompt": "Add a field to this form.",
+    "fire": false
+  },
+  {
+    "skill": "fast-tests",
+    "prompt": "Our pytest run takes nine minutes. Make it faster.",
+    "fire": true
+  },
+  {
+    "skill": "fast-tests",
+    "prompt": "Write a commit message for this change.",
+    "fire": false
+  },
+  {
+    "skill": "django-migrations",
+    "prompt": "Write the Django migration that adds a non-null status column to the orders table in production.",
+    "fire": true
+  },
+  {
+    "skill": "django-migrations",
+    "prompt": "Change the colour of the submit button.",
+    "fire": false
+  },
+  {
+    "skill": "svelte",
+    "prompt": "Write a Svelte 5 component for a todo list.",
+    "fire": true
+  },
+  {
+    "skill": "svelte",
+    "prompt": "Write a Python script that renames files.",
+    "fire": false
+  },
+  {
+    "skill": "design",
+    "prompt": "Here is my settings form: 14 fields in one column, three equal blue buttons. Improve the layout.",
+    "fire": true
+  },
+  {
+    "skill": "design",
+    "prompt": "Add a database index for this query.",
+    "fire": false
+  },
+  {
+    "skill": "motion",
+    "prompt": "Make my dropdown menu open with a smooth animation in CSS.",
+    "fire": true
+  },
+  {
+    "skill": "motion",
+    "prompt": "Explain what a foreign key is.",
+    "fire": false
+  },
+  {
+    "skill": "diagram",
+    "prompt": "Draw a sequence diagram: the browser posts a password to the API, the API checks the database and returns a session cookie.",
+    "fire": true
+  },
+  {
+    "skill": "diagram",
+    "prompt": "Delete the unused imports.",
+    "fire": false
+  },
+  {
+    "skill": "writing",
+    "prompt": "Write a README for a command line tool that renames photos by date.",
+    "fire": true
+  },
+  {
+    "skill": "writing",
+    "prompt": "Run the tests.",
+    "fire": false
+  },
+  {
+    "skill": "writing-for-agents",
+    "prompt": "Write an AGENTS.md rule so that agents stop skipping the linter.",
+    "fire": true
+  },
+  {
+    "skill": "writing-for-agents",
+    "prompt": "Email validation is failing on plus signs.",
+    "fire": false
+  }
+]

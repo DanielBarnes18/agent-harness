@@ -1,0 +1,38 @@
+# Where the ideas came from. All sources use the MIT licence.
+# The skills are rewritten, not copied. `scripts/upstream.py` shows what changed since `commit`.
+
+[[source]]
+repo = "mattpocock/skills"
+commit = "688f28b"
+paths = ["skills/engineering/", "skills/productivity/"]
+used_by = ["tdd", "debugging", "review-diff", "codebase-design", "research", "writing-for-agents", "grill", "spec", "tickets", "implement", "handoff", "retro", "prototype", "catch-up"]
+
+[[source]]
+repo = "cursor/plugins"
+commit = "200f831"
+paths = ["pstack/skills/"]
+used_by = ["prove-it", "measure-performance", "writing", "arena", "interrogate", "explain", "catch-up", "retro"]
+
+[[source]]
+repo = "emilkowalski/skills"
+commit = "82d613b"
+paths = ["skills/"]
+used_by = ["motion", "design", "ui-audit", "prototype"]
+
+[[source]]
+repo = "jakubkrehel/skills"
+commit = "2c72762"
+paths = ["skills/"]
+used_by = ["design", "motion", "ui-audit"]
+
+[[source]]
+repo = "MengTo/Skills"
+commit = "e822e1e"
+paths = ["agent-skills/ui/", "agent-skills/web-design/", "agent-skills/codex/", "agent-skills/workflow/"]
+used_by = ["design", "motion", "ui-audit", "arena", "prove-it", "writing-for-agents"]
+
+[[source]]
+repo = "cathrynlavery/diagram-design"
+commit = "aadb033"
+paths = ["skills/diagram-design/"]
+used_by = ["diagram"]
