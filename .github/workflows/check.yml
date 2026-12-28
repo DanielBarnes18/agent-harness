@@ -11,7 +11,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
-      - run: uvx ruff check scripts
-      - run: uvx ruff format --check scripts
-      - run: uvx ty check scripts
+      - run: uvx ruff check scripts hooks tests
+      - run: uvx ruff format --check scripts hooks tests
+      - run: uvx ty check scripts hooks tests
+      - run: python3 -m unittest discover -s tests
       - run: python3 scripts/check.py

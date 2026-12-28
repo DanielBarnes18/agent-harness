@@ -8,7 +8,7 @@ One set of rules and skills for Claude Code, Codex and Antigravity, used through
 powershell -ExecutionPolicy Bypass -File scripts\sync.ps1
 ```
 
-This links each skill into `~/.claude/skills`, `~/.agents/skills` and `~/.gemini/config/skills`, and writes the global instruction file for each agent. Run it again after you add, remove or rename a skill, or edit `global/AGENTS.md`. Edits inside a skill need no sync. Start a new session to pick up changes.
+This links each skill into `~/.claude/skills`, `~/.agents/skills` and `~/.gemini/config/skills`, writes the global instruction file for each agent, and merges cost-control defaults and hooks into `~/.claude/settings.json` and `~/.codex/config.toml`. Run it again after you add, remove or rename a skill, or edit `global/AGENTS.md`. Edits inside a skill need no sync. Start a new session to pick up changes.
 
 MCP servers are set in T3 Code. `mcp/servers.json` records them.
 
@@ -36,10 +36,11 @@ This adds git hooks (secret scan with `gitleaks`, no direct push to `main`) and 
 |---|---|
 | `python scripts/check.py` | Structure, links and size limits |
 | `python scripts/usage.py` | Which skills you use |
+| `python scripts/spend.py` | Audit cache reads, context size and tool bloat |
 | `python scripts/eval_triggers.py` | Whether the right skill fires (uses quota) |
 | `python scripts/upstream.py` | What changed in the source repos |
 
-The loop: note friction in `inbox/`, run the `retro` skill, approve changes, check, commit. On a new model, run the trigger checks and delete what no longer helps. `docs/inventory.md` records what was considered and why.
+The loop: note friction in `inbox/`, run the `retro` skill, approve changes, check, commit. On a new model, run the trigger checks and delete what no longer helps. `docs/inventory.md` records what was considered and why. `docs/cost-control.md` explains how this harness controls token spend.
 
 ## Sources
 

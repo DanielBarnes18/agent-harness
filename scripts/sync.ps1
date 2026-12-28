@@ -54,3 +54,8 @@ Write-Managed "$HOME\.claude\CLAUDE.md" ("@" + ($global -replace '\\', '/') + "`
 $body = [IO.File]::ReadAllText($global)
 Write-Managed "$HOME\.codex\AGENTS.md" $body
 Write-Managed "$HOME\.gemini\AGENTS.md" $body
+
+python (Join-Path $PSScriptRoot 'sync_configs.py')
+if ($LASTEXITCODE -ne 0) {
+    throw "sync_configs.py failed with exit code $LASTEXITCODE"
+}
