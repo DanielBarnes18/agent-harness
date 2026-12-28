@@ -37,8 +37,6 @@ CODEX_BLOCK = (
     "model_auto_compact_token_limit = 130000\n"
     "model_post_turn_compact_threshold_percent = 65\n"
     "tool_output_token_limit = 4000\n"
-    'model_reasoning_effort = "medium"\n'
-    'plan_mode_reasoning_effort = "high"\n'
     f'compact_prompt = "{CODEX_COMPACT_PROMPT}"\n'
     f"{CODEX_END}"
 )

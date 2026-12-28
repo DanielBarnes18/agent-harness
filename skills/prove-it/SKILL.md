@@ -16,7 +16,7 @@ description: Prove a change works on the real artifact before you report it done
    | Small visible change | One "after" |
    | Layout change or redesign | Before and after, at phone and desktop widths |
 
-   If the app cannot run, say so. Keep repeated visual-check loops in a short subagent or fresh thread and return text findings, so old screenshots do not stay cached in a long session.
+   If the app cannot run, say so. Pack multiple screenshots into one downscaled sheet with `uv run <harness>/scripts/imgpack.py` (use `--prev` to skip unchanged renders). Keep repeated visual-check loops in a short subagent or fresh thread and return text findings, so old screenshots do not stay cached in a long session.
 5. If a check fails, question the way you observed before you question the system.
 
 If you will need the same check again, save it as a script. If a project has no scripted way to drive the app, propose a project skill that launches it, drives it and captures evidence.

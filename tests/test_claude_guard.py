@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from types import ModuleType
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -24,6 +25,8 @@ def _load_module(name: str, rel_path: str) -> ModuleType:
 
 claude_guard = _load_module("claude_guard", "hooks/claude_guard.py")
 sync_configs = _load_module("sync_configs", "scripts/sync_configs.py")
+quiet = _load_module("quiet", "scripts/quiet.py")
+imgpack = _load_module("imgpack", "scripts/imgpack.py")
 
 
 def _write_transcript(path: pathlib.Path, entries: list[dict]) -> None:
@@ -193,7 +196,8 @@ class TestClaudeGuard(unittest.TestCase):
             tr = pathlib.Path(tmp) / "big-session.jsonl"
             pad = {"type": "user", "message": {"content": "x" * 210_000}}
             _write_transcript(tr, [pad, _assistant_usage(165_000)])
-            res = claude_guard.handle_post_tool_use({"session_id": "test-post-unattended", "transcript_path": str(tr)})
+            sid = f"test-post-{uuid.uuid4().hex}"
+            res = claude_guard.handle_post_tool_use({"session_id": sid, "transcript_path": str(tr)})
             assert res is not None
             msg = res["hookSpecificOutput"]["additionalContext"]
             self.assertIn("keep working", msg)
@@ -261,9 +265,62 @@ class TestSyncConfigs(unittest.TestCase):
             sync_configs.sync_codex_config(cfg)
             text = cfg.read_text(encoding="utf-8")
             self.assertEqual(text.count(sync_configs.CODEX_BEGIN), 1)
-            self.assertIn('plan_mode_reasoning_effort = "high"', text)
+            self.assertNotIn("model_reasoning_effort", text)
             self.assertIn("compact_prompt =", text)
             self.assertLess(text.index("tool_output_token_limit"), text.index("[profiles.fast]"))
+
+
+class TestQuietRunner(unittest.TestCase):
+    def test_passing_command_prints_single_ok_line(self) -> None:
+        code, msg = quiet.run_quiet([sys.executable, "-c", "print('NOISY_' + 'OUTPUT\\n' * 10)"])
+        self.assertEqual(code, 0)
+        self.assertEqual(len(msg.splitlines()), 1)
+        self.assertTrue(msg.startswith("OK ("))
+        self.assertNotIn("NOISY_OUTPUT", msg)
+
+    def test_failing_command_strips_ansi_and_writes_full_log(self) -> None:
+        script = "import sys; print('\\x1b[31mERROR: boom\\x1b[0m'); sys.exit(1)"
+        code, msg = quiet.run_quiet([sys.executable, "-c", script])
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR: boom", msg)
+        self.assertNotIn("\x1b[", msg)
+        self.assertIn("Full log:", msg)
+
+
+class TestImgPack(unittest.TestCase):
+    def test_packs_sheet_detects_blank_and_skips_unchanged_diff(self) -> None:
+        from PIL import Image, ImageDraw
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            a = root / "a.png"
+            b = root / "b.png"
+            img_a = Image.new("RGB", (800, 600), color=(20, 40, 80))
+            ImageDraw.Draw(img_a).rectangle([100, 100, 400, 300], fill=(240, 200, 50))
+            img_a.save(a)
+            Image.new("RGB", (800, 600), color=(255, 255, 255)).save(b)
+
+            sheet, warnings = imgpack.build_contact_sheet([a, b], max_width=640)
+            self.assertLessEqual(sheet.width, 640)
+            self.assertTrue(any("blank/solid frame" in w for w in warnings))
+
+            out1 = root / "sheet1.jpg"
+            sheet.save(out1, format="JPEG", quality=82)
+            with Image.open(out1) as saved:
+                pct, bbox, size_changed = imgpack.diff_images(saved, saved)
+            self.assertEqual(pct, 0.0)
+            self.assertIsNone(bbox)
+            self.assertFalse(size_changed)
+
+            # Mutate a region and verify diff crop captures it.
+            changed = sheet.copy()
+            ImageDraw.Draw(changed).rectangle([50, 50, 150, 150], fill=(255, 0, 0))
+            pct2, bbox2, _ = imgpack.diff_images(changed, sheet)
+            self.assertGreater(pct2, 0.0)
+            assert bbox2 is not None
+            crop_path = root / "crop.jpg"
+            imgpack.save_diff_crop(changed, bbox2, crop_path, quality=82)
+            self.assertTrue(crop_path.is_file())
 
 
 if __name__ == "__main__":

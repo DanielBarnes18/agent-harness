@@ -37,6 +37,8 @@ This adds git hooks (secret scan with `gitleaks`, no direct push to `main`) and 
 | `python scripts/check.py` | Structure, links and size limits |
 | `python scripts/usage.py` | Which skills you use |
 | `python scripts/spend.py` | Audit cache reads, context size and tool bloat |
+| `python scripts/quiet.py -- <cmd>` | Silent on pass, concise ANSI-free tail on failure |
+| `uv run scripts/imgpack.py` | Pack, downscale and pixel-diff screenshots before viewing |
 | `python scripts/eval_triggers.py` | Whether the right skill fires (uses quota) |
 | `python scripts/upstream.py` | What changed in the source repos |
 
