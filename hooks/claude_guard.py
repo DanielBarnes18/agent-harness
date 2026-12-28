@@ -2,10 +2,15 @@
 
 Handles:
 - UserPromptSubmit: warns on stale >1h resumes above 100K tokens and context above 120K/150K.
-- PreToolUse (Read): blocks repeated reads of the same image path and excessive image buildup
-  in long-lived main threads (subagents are exempt).
-- PreToolUse (Bash): blocks polling sleep commands (>= 15s) that burn cached turns.
-- PostToolUse: injects a rate-limited live context warning once the session passes 150K tokens.
+- SessionStart (compact): re-injects branch, recent commits and decision-file pointers after
+  auto-compaction so long unattended runs never lose upfront decisions.
+- PreToolUse (Read): blocks repeated reads of the same image path, excessive image buildup,
+  and unbounded reads of large data/log files in main threads (subagents are exempt).
+- PreToolUse (Bash): blocks polling sleep commands (>= 10s) and long shell sleep loops.
+- PreToolUse (WebFetch / orchestrator_capabilities): nudges repeated web fetches into
+  disposable subagents and flags redundant capability lookups.
+- PostToolUse: injects a rate-limited alert above 150K tokens to flush decisions to disk
+  without stopping unattended runs early.
 """
 
 from __future__ import annotations
@@ -16,10 +21,14 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 import tempfile
 
 IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp")
+DATA_EXTS = (".log", ".jsonl", ".json", ".csv", ".tsv", ".lock", ".svg", ".map", ".txt", ".xml", ".sql")
+ANCHOR_FILES = ("PLAN.md", "SPEC.md", "DECISIONS.md", "DESIGN.md", "AGENTS.md", "test-results/HANDOFF.md")
+
 CONTEXT_SOFT_WARN = 120_000
 CONTEXT_HARD_WARN = 150_000
 STALE_IDLE_SECONDS = 3600
@@ -27,7 +36,9 @@ STALE_MIN_CONTEXT = 100_000
 MAX_SAME_IMAGE_READS = 2
 WARN_TOTAL_IMAGE_READS = 6
 MAX_TOTAL_IMAGE_READS = 12
-MIN_BLOCKED_SLEEP_SECONDS = 15
+MAX_UNBOUNDED_DATA_FILE_BYTES = 65_536
+MIN_BLOCKED_SLEEP_SECONDS = 10
+WARN_WEBFETCH_CALLS = 2
 POST_TOOL_WARN_INTERVAL = 10
 TAIL_READ_BYTES = 131_072
 
@@ -35,6 +46,11 @@ _SLEEP_RE = re.compile(
     r"^\s*(?:sleep\s+(\d+(?:\.\d+)?)|start-sleep\s+(?:-(?:seconds|s)\s+)?(\d+(?:\.\d+)?))\b",
     re.IGNORECASE,
 )
+_LOOP_SLEEP_RE = re.compile(
+    r"\b(?:for|while)\b.*\b(?:sleep|start-sleep)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+_LOCALHOST_PROBE_RE = re.compile(r"\b(?:localhost|127\.0\.0\.1|::1)\b", re.IGNORECASE)
 _GIT_BASH_DRIVE_RE = re.compile(r"^/([a-zA-Z])/(.*)$")
 
 
@@ -48,6 +64,10 @@ def normalize_path(path: str) -> str:
 
 def is_image_path(path: str) -> bool:
     return normalize_path(path).endswith(IMAGE_EXTS)
+
+
+def is_data_path(path: str) -> bool:
+    return normalize_path(path).endswith(DATA_EXTS)
 
 
 def is_subagent_transcript(transcript_path: str) -> bool:
@@ -64,7 +84,7 @@ def read_latest_usage(transcript_path: str) -> tuple[int, float | None]:
     with p.open("rb") as fh:
         if size > TAIL_READ_BYTES:
             fh.seek(size - TAIL_READ_BYTES)
-            fh.readline()  # discard partial first line
+            fh.readline()
         lines = fh.read().decode("utf-8", errors="ignore").splitlines()
 
     for line in reversed(lines):
@@ -132,9 +152,37 @@ def count_active_image_reads(transcript_path: str) -> tuple[int, dict[str, int]]
     return total, per_path
 
 
-def find_polling_sleep(command: str) -> float | None:
-    """Return sleep duration in seconds if command contains a top-level polling sleep >= threshold."""
-    # Ignore heredoc bodies so writing a script file never triggers a false positive.
+def count_active_tool_calls(transcript_path: str, tool_name: str) -> int:
+    """Count calls to a named tool since the latest compaction summary."""
+    p = pathlib.Path(transcript_path)
+    if not p.is_file():
+        return 0
+    count = 0
+    needle = f'"{tool_name}"'
+    with p.open("r", encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            if '"isCompactSummary":true' in line or '"isCompactSummary": true' in line:
+                count = 0
+                continue
+            if needle not in line:
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if obj.get("type") != "assistant":
+                continue
+            content = (obj.get("message") or {}).get("content")
+            if not isinstance(content, list):
+                continue
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") == tool_name:
+                    count += 1
+    return count
+
+
+def find_polling_sleep(command: str) -> str | None:
+    """Return a short description if command contains a polling sleep, else None."""
     head = command.split("<<", 1)[0]
     for segment in re.split(r"[;\n]|&&|\|\|", head):
         m = _SLEEP_RE.match(segment)
@@ -146,8 +194,24 @@ def find_polling_sleep(command: str) -> float | None:
         except ValueError:
             continue
         if seconds >= MIN_BLOCKED_SLEEP_SECONDS:
-            return seconds
+            return f"{seconds:g}s sleep"
+    if _LOOP_SLEEP_RE.search(head) and not _LOCALHOST_PROBE_RE.search(head):
+        return "shell polling loop with sleep"
     return None
+
+
+def _run_git(cwd: pathlib.Path, args: list[str]) -> str:
+    try:
+        proc = subprocess.run(
+            ["git", "-C", str(cwd), *args],
+            text=True,
+            capture_output=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
 
 
 def _state_path(session_id: str) -> pathlib.Path:
@@ -174,6 +238,43 @@ def _save_state(session_id: str, state: dict[str, int]) -> None:
         _state_path(session_id).write_text(json.dumps(state), encoding="utf-8")
 
 
+def handle_session_start(payload: dict) -> dict | None:
+    """Re-anchor branch, commits and decision files right after compaction."""
+    cwd_raw = str(payload.get("cwd") or "")
+    if not cwd_raw:
+        return None
+    cwd = pathlib.Path(cwd_raw)
+    if not cwd.is_dir():
+        return None
+
+    parts: list[str] = ["[cost-guard] Post-compaction anchor."]
+    branch = _run_git(cwd, ["branch", "--show-current"])
+    if branch:
+        parts.append(f"Branch: {branch}.")
+    commits = _run_git(cwd, ["log", "--oneline", "-3"])
+    if commits:
+        parts.append("Recent commits: " + " | ".join(commits.splitlines()) + ".")
+    status = _run_git(cwd, ["status", "--short"])
+    if status:
+        lines = status.splitlines()
+        shown = ", ".join(lines[:8])
+        suffix = f" (+{len(lines) - 8} more)" if len(lines) > 8 else ""
+        parts.append(f"Dirty files: {shown}{suffix}.")
+    anchors = [rel for rel in ANCHOR_FILES if (cwd / rel).is_file()]
+    if anchors:
+        parts.append("Decision files on disk: " + ", ".join(anchors) + ".")
+    parts.append(
+        "Re-read only the decision file you need to stay aligned with agreed choices, "
+        "and continue unattended unless blocked on an irreversible action."
+    )
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "SessionStart",
+            "additionalContext": " ".join(parts),
+        }
+    }
+
+
 def handle_user_prompt_submit(payload: dict, now_epoch: float | None = None) -> dict | None:
     transcript = str(payload.get("transcript_path") or "")
     if not transcript or is_subagent_transcript(transcript):
@@ -194,12 +295,11 @@ def handle_user_prompt_submit(payload: dict, now_epoch: float | None = None) -> 
     if ctx >= CONTEXT_HARD_WARN:
         notes.append(
             f"[cost-guard] Context is {ctx:,} tokens (above {CONTEXT_HARD_WARN:,} target). "
-            "Finish this step, write a <=40-line handoff, and continue in a fresh thread."
+            "Write a <=40-line handoff and continue in a fresh thread, or run /compact."
         )
     elif ctx >= CONTEXT_SOFT_WARN:
         notes.append(
-            f"[cost-guard] Context is {ctx:,} tokens. Offload searches, large logs, and image checks to a subagent; "
-            f"plan a handoff before {CONTEXT_HARD_WARN:,}."
+            f"[cost-guard] Context is {ctx:,} tokens. Offload searches, large logs and image checks to an Agent subagent."
         )
     if not notes:
         return None
@@ -215,62 +315,110 @@ def handle_pre_tool_use(payload: dict) -> dict | None:
     tool_name = str(payload.get("tool_name") or "")
     tool_input = payload.get("tool_input") or {}
     transcript = str(payload.get("transcript_path") or "")
+    is_sub = bool(transcript and is_subagent_transcript(transcript))
 
     if tool_name == "Bash":
         command = str(tool_input.get("command") or "")
-        seconds = find_polling_sleep(command)
-        if seconds is not None:
+        reason = find_polling_sleep(command)
+        if reason is not None:
             return {
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "permissionDecision": "deny",
                     "permissionDecisionReason": (
-                        f"Blocked polling sleep ({seconds:g}s). Sleeping in Bash burns a cached context read per turn. "
-                        "Run the job in the background and wait for completion notifications instead."
+                        f"Blocked {reason}. Polling with sleep burns a cached context read on every turn. "
+                        "Do not shorten sleep to loop; run the command with run_in_background or use "
+                        "t3_background_wait, t3_thread_wait or ScheduleWakeup instead."
                     ),
                 }
             }
         return None
 
-    if tool_name == "Read":
+    if tool_name == "Read" and not is_sub:
         fp = str(tool_input.get("file_path") or "")
-        if not fp or not is_image_path(fp):
+        if not fp:
             return None
-        if transcript and is_subagent_transcript(transcript):
+        if is_image_path(fp):
+            total, per_path = count_active_image_reads(transcript) if transcript else (0, {})
+            key = normalize_path(fp)
+            seen = per_path.get(key, 0)
+            if seen >= MAX_SAME_IMAGE_READS:
+                return {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": (
+                            f"Blocked repeated image Read ({pathlib.Path(fp).name}, already read {seen} times in this context). "
+                            "Old image bytes stay cached on every later turn. Use the Agent tool to inspect the image in a "
+                            "disposable subagent and return text findings, or combine frames into one contact sheet."
+                        ),
+                    }
+                }
+            if total >= MAX_TOTAL_IMAGE_READS:
+                return {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": (
+                            f"Blocked image Read ({total} images already in this context). "
+                            "Use the Agent tool to inspect further screenshots in a disposable subagent and return text findings."
+                        ),
+                    }
+                }
+            if total >= WARN_TOTAL_IMAGE_READS:
+                return {
+                    "hookSpecificOutput": {
+                        "hookEventName": "PreToolUse",
+                        "additionalContext": (
+                            f"[cost-guard] {total} images are already cached in this thread. "
+                            "Use the Agent tool for further screenshot checks or combine frames into one contact sheet."
+                        ),
+                    }
+                }
             return None
-        total, per_path = count_active_image_reads(transcript) if transcript else (0, {})
-        key = normalize_path(fp)
-        seen = per_path.get(key, 0)
-        if seen >= MAX_SAME_IMAGE_READS:
-            return {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": (
-                        f"Blocked repeated image Read ({pathlib.Path(fp).name}, already read {seen} times in this context). "
-                        "Old image bytes stay cached on every later turn. Run visual-check loops in a disposable subagent "
-                        "and return text findings, or combine frames into one contact sheet."
-                    ),
-                }
-            }
-        if total >= MAX_TOTAL_IMAGE_READS:
-            return {
-                "hookSpecificOutput": {
-                    "hookEventName": "PreToolUse",
-                    "permissionDecision": "deny",
-                    "permissionDecisionReason": (
-                        f"Blocked image Read ({total} images already in this context). "
-                        "Delegate visual review to a disposable subagent and return text findings, or compact/hand off first."
-                    ),
-                }
-            }
-        if total >= WARN_TOTAL_IMAGE_READS:
+
+        if is_data_path(fp) and tool_input.get("limit") is None:
+            target = pathlib.Path(fp)
+            if target.is_file():
+                size = target.stat().st_size
+                if size > MAX_UNBOUNDED_DATA_FILE_BYTES:
+                    kb = size // 1024
+                    return {
+                        "hookSpecificOutput": {
+                            "hookEventName": "PreToolUse",
+                            "permissionDecision": "deny",
+                            "permissionDecisionReason": (
+                                f"Blocked unbounded Read on large data file ({target.name}, {kb} KB). "
+                                "Reading large logs or JSON inline caches thousands of tokens on every later turn. "
+                                "Pass offset and limit, filter with rg or python, or use the Agent tool."
+                            ),
+                        }
+                    }
+        return None
+
+    if tool_name == "WebFetch" and not is_sub and transcript:
+        seen = count_active_tool_calls(transcript, "WebFetch")
+        if seen >= WARN_WEBFETCH_CALLS:
             return {
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
                     "additionalContext": (
-                        f"[cost-guard] {total} images are already cached in this thread. "
-                        "Move further screenshot checks to a disposable subagent or a single contact sheet."
+                        f"[cost-guard] {seen} WebFetch calls are already cached in this thread. "
+                        "Route further web research to a disposable Agent subagent and return only extracted facts."
+                    ),
+                }
+            }
+        return None
+
+    if tool_name == "mcp__t3-code__orchestrator_capabilities" and transcript:
+        seen = count_active_tool_calls(transcript, tool_name)
+        if seen >= 1:
+            return {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "additionalContext": (
+                        "[cost-guard] orchestrator_capabilities was already fetched in this context. "
+                        "Reuse the earlier result unless an error or provider change happened."
                     ),
                 }
             }
@@ -282,7 +430,6 @@ def handle_post_tool_use(payload: dict) -> dict | None:
     if not transcript or is_subagent_transcript(transcript):
         return None
     p = pathlib.Path(transcript)
-    # Skip tiny transcripts before doing JSON parsing.
     if not p.is_file() or p.stat().st_size < 200_000:
         return None
     session_id = str(payload.get("session_id") or p.stem)
@@ -301,8 +448,9 @@ def handle_post_tool_use(payload: dict) -> dict | None:
         "hookSpecificOutput": {
             "hookEventName": "PostToolUse",
             "additionalContext": (
-                f"[cost-guard] Live context is {ctx:,} tokens (past {CONTEXT_HARD_WARN:,} target). "
-                "Finish the current step, write a <=40-line handoff, and start a fresh thread."
+                f"[cost-guard] Live context is {ctx:,} tokens. Flush active decisions and progress to a short file on disk "
+                "so auto-compaction preserves them, offload noisy checks to Agent subagents, and keep working. "
+                "Only stop for a fresh thread if a supervisor asked for one or the task is complete."
             ),
         }
     }
@@ -310,6 +458,8 @@ def handle_post_tool_use(payload: dict) -> dict | None:
 
 def dispatch(payload: dict) -> dict | None:
     event = str(payload.get("hook_event_name") or "")
+    if event == "SessionStart":
+        return handle_session_start(payload)
     if event == "UserPromptSubmit":
         return handle_user_prompt_submit(payload)
     if event == "PreToolUse":
@@ -331,7 +481,6 @@ def main() -> int:
         if result is not None:
             sys.stdout.write(json.dumps(result) + "\n")
     except (json.JSONDecodeError, OSError, ValueError, TypeError):
-        # Fail open so hook issues never break an agent session.
         if os.environ.get("CLAUDE_COST_GUARD_DEBUG") == "1":
             raise
     return 0

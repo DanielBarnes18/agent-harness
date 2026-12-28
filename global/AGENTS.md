@@ -25,9 +25,9 @@ Follow ASD-STE100 Simplified Technical English in everything you write for peopl
 - **Test behaviour.** A test must fail when behaviour breaks and pass when only internals change.
 - **Prove it works.** Run the real thing before you say done. Report what you did not check.
 - **Encode lessons.** If a linter, type, test or hook can enforce a rule, use that instead of prose.
-- **Protect context.** Read only what you need. Route searches, large logs and visual-check loops to a subagent or script and return text findings. Cap threads near 150K tokens; hand off instead of resuming a large thread after an hour idle.
+- **Protect context.** Batch independent reads and checks in one turn. Route searches, large logs, web fetches and visual-check loops to a subagent or script and return text findings. Save agreed decisions to a short file on disk before long unattended runs so compaction keeps them.
 - **Do not poll with sleep.** Wait on background task notifications or host wait tools instead of sleeping in a shell loop.
-- **Match model to work.** Use Sonnet, Haiku or Flash for search, log parsing, visual checks and thread coordination. Keep frontier models for design, complex edits and hard debugging.
+- **Match model to work.** Use Sonnet, Haiku or Flash for search, log parsing, visual checks and thread coordination. Claude subagents default to Sonnet; pass the frontier model explicitly when delegating hard design, complex edits or deep review.
 - **Do not block on reversible choices.** Choose, continue and say what you chose. Ask first for actions you cannot undo and for anything that leaves this machine.
 - **Keep the reader's load low.** Few layers to trace and little hidden state.
 

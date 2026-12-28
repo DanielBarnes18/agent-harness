@@ -20,13 +20,13 @@ Instead of guessing, I wrote `scripts/spend.py` to parse raw session transcripts
 ### Common assumptions that were wrong
 
 1. **System prompt and skill prose were not the problem.** The global rules file (`global/AGENTS.md`) and all 15 model-invoked skill descriptions totaled roughly 1,500 tokens combined. Trimming instructions would have saved less than 1% of spend.
-2. **Shortening cache TTL from 1 hour to 5 minutes would have doubled cache cost.** Replaying real turn timestamps showed 1-hour TTL cost 224M base-input-equivalent tokens, while 5-minute TTL would have cost 449M. Builds, browser tests and human reviews frequently create 5-to-59-minute gaps, so 1-hour caching paid for itself.
+2. **Shortening cache TTL from 1 hour to 5 minutes would have doubled cache cost.** Replaying real turn timestamps showed 1-hour TTL cost 225M base-input-equivalent tokens, while 5-minute TTL would have cost 450M. Builds, browser tests and human reviews frequently create 5-to-59-minute gaps, so 1-hour caching paid for itself.
 
 ### The four real drivers of cache spend
 
 1. **Quadratic context growth in long sessions.** Every turn in a long thread re-reads the entire cached prefix. In Claude Code, 86.0% of cache-read tokens (1.26B of 1.47B) ran above 200K context, and 47.7% ran above 350K (peaking at 966K). Two threads alone used 47% of all Claude Code cache reads. In Codex, four threads ran 289–715 turns near the 244K ceiling and used 52% of all Codex input tokens.
-2. **Stale resumes after 1 hour idle.** Just 18 turns that resumed a large Claude Code thread after its 1-hour cache expired caused 17.7% of all cache writes (5.90M tokens, averaging 328K rewritten at 2x input cost).
-3. **Images, large outputs and polling sleeps trapped in prefixes.** Normal appends drove 77.0% of cache writes. Across 7 days, Claude Code read 2,452 images (reopening single scratchpad files 10–30 times in one thread), ran 276 shell commands returning over 15K characters, and ran 247 polling `sleep` calls (>=15s) inside large contexts. An image read early in a 500-turn thread is written at 2x and re-read hundreds of times.
+2. **Stale resumes after 1 hour idle.** Just 18 turns that resumed a large Claude Code thread after its 1-hour cache expired caused 17.5% of all cache writes (5.90M tokens, averaging 328K rewritten at 2x input cost).
+3. **Images, large outputs and polling sleeps trapped in prefixes.** Normal appends drove 77.1% of cache writes. Across 7 days, Claude Code read 2,452 images (reopening single scratchpad files 10–30 times in one thread), ran 276 shell commands returning over 15K characters, ran 204 inline `WebFetch` calls (3.65M chars), and ran 247 polling `sleep` calls (>=15s) inside large contexts. An image read early in a 500-turn thread is written at 2x and re-read hundreds of times.
 4. **Frontier models doing mechanical work.** The flagship Opus model ran 96.8% of Claude Code turns, while subagents ran only 1.0%. Over 10% of turns in the largest Opus threads were pure thread polling and coordination.
 
 ## Why prose rules failed
@@ -39,17 +39,23 @@ The fix follows one engineering rule: enforce cost boundaries with configuration
 
 | Control | Mechanism | What it stops |
 |---|---|---|
-| Hard context ceiling | `CLAUDE_CODE_DISABLE_1M_CONTEXT=1` and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=70` in Claude Code; `model_auto_compact_token_limit=140000` in Codex | Threads drifting to 300K–966K tokens where every turn costs 3x–5x more |
-| Live context and stale-resume alerts | `hooks/claude_guard.py` (`UserPromptSubmit`, `PostToolUse`) | Silent context growth past 150K and 300K+ full-prefix rewrites after 1 hour idle |
-| Tool output caps | `BASH_MAX_OUTPUT_LENGTH=12000`, `MAX_MCP_OUTPUT_TOKENS=10000`, `tool_output_token_limit=4000` | Giant logs and diffs entering the cached prefix inline (full output still saves to disk) |
-| Image-loop guardrail | `hooks/claude_guard.py` (`PreToolUse` on `Read`) | Repeated reads of the same screenshot in a main thread; exempts disposable subagents |
-| Polling-sleep block | `hooks/claude_guard.py` (`PreToolUse` on `Bash`) | `sleep 45` / `sleep 60` polling loops burning high-context turns |
-| Model tiering | `CLAUDE_CODE_SUBAGENT_MODEL=sonnet` plus routing rules in `global/AGENTS.md` | Spending flagship tokens on search, log parsing, visual checks and thread coordination |
+| Hard context ceiling | `CLAUDE_CODE_DISABLE_1M_CONTEXT=1` and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE=65` (~130K); Codex `model_auto_compact_token_limit=130000` | Threads drifting to 300K–966K tokens where every turn costs 3x–5x more |
+| Unattended compaction anchor | `SessionStart` (`compact`) hook in `hooks/claude_guard.py`; Codex `compact_prompt` | Auto-compaction forgetting agreed decisions, branch state or plan files during long unattended runs |
+| Live context and stale-resume alerts | `UserPromptSubmit` and `PostToolUse` in `hooks/claude_guard.py` | 300K+ full-prefix rewrites after 1 hour idle and silent context growth past 150K (without stopping unattended runs) |
+| Tool and data-file output caps | `BASH_MAX_OUTPUT_LENGTH=10000`, `MAX_MCP_OUTPUT_TOKENS=8000`, `ENABLE_TOOL_SEARCH=true`, Codex `tool_output_token_limit=4000`, plus unbounded >64KB data-file `Read` block | Giant logs, JSON dumps and eager tool schemas entering the cached prefix inline |
+| Image-loop and web-fetch guards | `PreToolUse` on `Read` and `WebFetch` in `hooks/claude_guard.py` | Repeated reads of the same screenshot or inline web pages in long main threads; steers loops to disposable subagents |
+| Polling-sleep block | `PreToolUse` on `Bash` in `hooks/claude_guard.py` | `sleep` commands (>=10s) and non-localhost shell polling loops burning cached turns |
+| Model and reasoning tiering | `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`, Codex `plan_mode_reasoning_effort="high"` + `model_reasoning_effort="medium"`, plus explicit frontier-override rules in `global/AGENTS.md` | Spending flagship tokens on search, log parsing, visual checks and coordination while keeping top reasoning for decisions and hard edits |
 | Continuous audit | `python scripts/spend.py --days 7` | Blind optimization; verifies whether changes actually shrink context and cache writes |
 
-## Design principle: keep quality high
+## How the savings stack
 
-None of these controls downgrade the model on hard work. Frontier models still own architecture, complex edits and root-cause debugging. Keeping sessions under 150K tokens also improves output quality by reducing context rot, while cutting the largest cost multiplier in half.
+Cost per shipped feature drops multiplicatively when you stack four independent levers instead of relying on one:
+
+1. **Cap average context size (~3x reduction):** Keeping sessions near 80K–130K instead of 250K–500K cuts cache-read tokens per turn by ~3x.
+2. **Cut wasted turns (~1.5x–2x reduction):** Batching independent reads, blocking polling sleeps, capping inline logs/images and stopping stale >1h resumes cut total turns and incremental cache writes.
+3. **Match model and reasoning to the step (~1.5x–2x reduction):** Frontier models handle upfront decisions, architecture and hard debugging; Sonnet/medium-effort subagents handle search, log triage, visual checks and coordination.
+4. **Replace LLM loops with deterministic scripts (~2x–5x on iterative tasks):** Moving build/test/render assertions into a script that prints a short pass/fail diff lets the model fix several bugs in two turns instead of forty.
 
 ## Applying and verifying
 

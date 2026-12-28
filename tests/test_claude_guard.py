@@ -49,37 +49,50 @@ def _assistant_usage(
     }
 
 
-def _assistant_read(file_path: str) -> dict:
+def _assistant_tool(name: str, tool_input: dict) -> dict:
     return {
         "type": "assistant",
-        "message": {"content": [{"type": "tool_use", "name": "Read", "input": {"file_path": file_path}}]},
+        "message": {"content": [{"type": "tool_use", "name": name, "input": tool_input}]},
     }
 
 
 class TestClaudeGuard(unittest.TestCase):
-    def test_blocks_long_polling_sleep(self) -> None:
-        res = claude_guard.handle_pre_tool_use(
-            {"tool_name": "Bash", "tool_input": {"command": "cd /tmp; sleep 60; date -u"}}
+    def test_blocks_polling_sleep_and_non_localhost_sleep_loops(self) -> None:
+        r1 = claude_guard.handle_pre_tool_use(
+            {"tool_name": "Bash", "tool_input": {"command": "cd /tmp; sleep 15; date -u"}}
         )
-        assert res is not None
-        self.assertEqual(res["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_blocks_powershell_start_sleep(self) -> None:
-        res = claude_guard.handle_pre_tool_use(
+        r2 = claude_guard.handle_pre_tool_use(
             {"tool_name": "Bash", "tool_input": {"command": "Start-Sleep -Seconds 30"}}
         )
-        assert res is not None
-        self.assertEqual(res["hookSpecificOutput"]["permissionDecision"], "deny")
+        r3 = claude_guard.handle_pre_tool_use(
+            {
+                "tool_name": "Bash",
+                "tool_input": {"command": "for i in $(seq 1 40); do git log -1 && break; sleep 1; done"},
+            }
+        )
+        for res in (r1, r2, r3):
+            assert res is not None
+            self.assertEqual(res["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIn("Do not shorten sleep", res["hookSpecificOutput"]["permissionDecisionReason"])
 
-    def test_allows_short_readiness_sleep_and_heredoc(self) -> None:
-        res1 = claude_guard.handle_pre_tool_use(
+    def test_allows_short_readiness_sleep_localhost_loop_and_heredoc(self) -> None:
+        r1 = claude_guard.handle_pre_tool_use(
             {"tool_name": "Bash", "tool_input": {"command": "node server.js & sleep 2 && curl http://localhost:3000"}}
         )
-        res2 = claude_guard.handle_pre_tool_use(
+        r2 = claude_guard.handle_pre_tool_use(
+            {
+                "tool_name": "Bash",
+                "tool_input": {
+                    "command": "for i in $(seq 20); do curl -sf http://127.0.0.1:4173 && break; sleep 1; done"
+                },
+            }
+        )
+        r3 = claude_guard.handle_pre_tool_use(
             {"tool_name": "Bash", "tool_input": {"command": "cat > run.sh <<'EOF'\nsleep 60\nEOF"}}
         )
-        self.assertIsNone(res1)
-        self.assertIsNone(res2)
+        self.assertIsNone(r1)
+        self.assertIsNone(r2)
+        self.assertIsNone(r3)
 
     def test_blocks_repeated_image_read_and_resets_after_compaction(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -87,8 +100,8 @@ class TestClaudeGuard(unittest.TestCase):
             _write_transcript(
                 tr,
                 [
-                    _assistant_read("C:\\work\\a.png"),
-                    _assistant_read("c:/work/a.png"),
+                    _assistant_tool("Read", {"file_path": "C:\\work\\a.png"}),
+                    _assistant_tool("Read", {"file_path": "c:/work/a.png"}),
                 ],
             )
             res = claude_guard.handle_pre_tool_use(
@@ -100,14 +113,15 @@ class TestClaudeGuard(unittest.TestCase):
             )
             assert res is not None
             self.assertEqual(res["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIn("Agent tool", res["hookSpecificOutput"]["permissionDecisionReason"])
 
             _write_transcript(
                 tr,
                 [
-                    _assistant_read("C:\\work\\a.png"),
-                    _assistant_read("C:\\work\\a.png"),
+                    _assistant_tool("Read", {"file_path": "C:\\work\\a.png"}),
+                    _assistant_tool("Read", {"file_path": "C:\\work\\a.png"}),
                     {"isCompactSummary": True, "type": "user"},
-                    _assistant_read("C:\\work\\a.png"),
+                    _assistant_tool("Read", {"file_path": "C:\\work\\a.png"}),
                 ],
             )
             res_after = claude_guard.handle_pre_tool_use(
@@ -119,12 +133,24 @@ class TestClaudeGuard(unittest.TestCase):
             )
             self.assertIsNone(res_after)
 
+    def test_blocks_unbounded_large_data_file_read_but_allows_limited_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            big_log = pathlib.Path(tmp) / "build.log"
+            big_log.write_text("x" * 70_000, encoding="utf-8")
+            blocked = claude_guard.handle_pre_tool_use({"tool_name": "Read", "tool_input": {"file_path": str(big_log)}})
+            allowed = claude_guard.handle_pre_tool_use(
+                {"tool_name": "Read", "tool_input": {"file_path": str(big_log), "limit": 80}}
+            )
+            assert blocked is not None
+            self.assertEqual(blocked["hookSpecificOutput"]["permissionDecision"], "deny")
+            self.assertIsNone(allowed)
+
     def test_exempts_subagents_from_image_blocks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             sub_dir = pathlib.Path(tmp) / "subagents"
             sub_dir.mkdir()
             tr = sub_dir / "agent-1.jsonl"
-            _write_transcript(tr, [_assistant_read("C:\\work\\a.png")] * 5)
+            _write_transcript(tr, [_assistant_tool("Read", {"file_path": "C:\\work\\a.png"})] * 5)
             res = claude_guard.handle_pre_tool_use(
                 {
                     "tool_name": "Read",
@@ -133,6 +159,44 @@ class TestClaudeGuard(unittest.TestCase):
                 }
             )
             self.assertIsNone(res)
+
+    def test_nudges_repeated_webfetch_to_subagent(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = pathlib.Path(tmp) / "session.jsonl"
+            _write_transcript(
+                tr,
+                [
+                    _assistant_tool("WebFetch", {"url": "https://example.com/1"}),
+                    _assistant_tool("WebFetch", {"url": "https://example.com/2"}),
+                ],
+            )
+            res = claude_guard.handle_pre_tool_use(
+                {"tool_name": "WebFetch", "transcript_path": str(tr), "tool_input": {"url": "https://example.com/3"}}
+            )
+            assert res is not None
+            self.assertIn("Agent subagent", res["hookSpecificOutput"]["additionalContext"])
+
+    def test_session_start_compact_reanchors_decision_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "PLAN.md").write_text("# Plan\n", encoding="utf-8")
+            (root / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
+            res = claude_guard.handle_session_start({"cwd": str(root)})
+            assert res is not None
+            msg = res["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("PLAN.md", msg)
+            self.assertIn("AGENTS.md", msg)
+            self.assertIn("continue unattended", msg)
+
+    def test_post_tool_use_does_not_tell_unattended_agent_to_stop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tr = pathlib.Path(tmp) / "big-session.jsonl"
+            pad = {"type": "user", "message": {"content": "x" * 210_000}}
+            _write_transcript(tr, [pad, _assistant_usage(165_000)])
+            res = claude_guard.handle_post_tool_use({"session_id": "test-post-unattended", "transcript_path": str(tr)})
+            assert res is not None
+            msg = res["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("keep working", msg)
 
     def test_warns_on_stale_resume_and_high_context(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -159,14 +223,17 @@ class TestClaudeGuard(unittest.TestCase):
 
 
 class TestSyncConfigs(unittest.TestCase):
-    def test_claude_sync_preserves_user_keys_and_is_idempotent(self) -> None:
+    def test_claude_sync_preserves_custom_overrides_upgrades_prior_defaults_and_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             settings_path = pathlib.Path(tmp) / "settings.json"
             settings_path.write_text(
                 json.dumps(
                     {
                         "autoUpdatesChannel": "latest",
-                        "env": {"CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "60"},
+                        "env": {
+                            "CLAUDE_AUTOCOMPACT_PCT_OVERRIDE": "55",
+                            "BASH_MAX_OUTPUT_LENGTH": "12000",
+                        },
                         "hooks": {
                             "PreToolUse": [
                                 {"matcher": "Write", "hooks": [{"type": "command", "command": "echo custom"}]}
@@ -180,11 +247,11 @@ class TestSyncConfigs(unittest.TestCase):
             sync_configs.sync_claude_settings(settings_path, ROOT)
             data = json.loads(settings_path.read_text(encoding="utf-8"))
             self.assertEqual(data["autoUpdatesChannel"], "latest")
-            self.assertEqual(data["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "60")
-            self.assertEqual(data["env"]["CLAUDE_CODE_DISABLE_1M_CONTEXT"], "1")
-            pre = data["hooks"]["PreToolUse"]
-            self.assertEqual(len(pre), 2)
-            self.assertEqual(pre[0]["hooks"][0]["command"], "echo custom")
+            self.assertEqual(data["env"]["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"], "55")
+            self.assertEqual(data["env"]["BASH_MAX_OUTPUT_LENGTH"], "10000")
+            self.assertEqual(data["env"]["ENABLE_TOOL_SEARCH"], "true")
+            self.assertEqual(len(data["hooks"]["SessionStart"]), 1)
+            self.assertEqual(len(data["hooks"]["PreToolUse"]), 2)
 
     def test_codex_sync_places_keys_before_tables_and_is_idempotent(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -194,6 +261,8 @@ class TestSyncConfigs(unittest.TestCase):
             sync_configs.sync_codex_config(cfg)
             text = cfg.read_text(encoding="utf-8")
             self.assertEqual(text.count(sync_configs.CODEX_BEGIN), 1)
+            self.assertIn('plan_mode_reasoning_effort = "high"', text)
+            self.assertIn("compact_prompt =", text)
             self.assertLess(text.index("tool_output_token_limit"), text.index("[profiles.fast]"))
 
 
